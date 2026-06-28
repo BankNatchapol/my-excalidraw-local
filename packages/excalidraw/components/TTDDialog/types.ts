@@ -13,6 +13,12 @@ export type LLMMessage = {
   content: string;
 };
 
+export type DiagramAttachment = {
+  name: string;
+  mimeType: string;
+  dataURL: string;
+};
+
 export type MermaidData = {
   elements: readonly NonDeletedExcalidrawElement[];
   files: BinaryFiles | null;
@@ -85,10 +91,12 @@ export namespace TTTDDialog {
   export type OnGenerate = (opts: {
     prompt: string;
     isRepairFlow?: boolean;
+    attachments?: DiagramAttachment[];
   }) => Promise<void>;
 
   export type OnTextSubmitProps = {
     messages: LLMMessage[];
+    attachments?: DiagramAttachment[];
     onChunk?: (chunk: string) => void;
     onStreamCreated?: () => void;
     signal?: AbortSignal;

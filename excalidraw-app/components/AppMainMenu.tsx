@@ -1,7 +1,10 @@
 import {
+  LoadIcon,
+  PlusIcon,
   loginIcon,
   ExcalLogo,
   eyeIcon,
+  tablerCheckIcon,
 } from "@excalidraw/excalidraw/components/icons";
 import { MainMenu } from "@excalidraw/excalidraw/index";
 import React from "react";
@@ -15,16 +18,33 @@ import { isExcalidrawPlusSignedUser } from "../app_constants";
 
 import { saveDebugState } from "./DebugCanvas";
 
+import type { LocalAIProvider } from "../data/AIClient";
+
+const AI_PROVIDER_LABELS: Record<LocalAIProvider, string> = {
+  auto: "Auto",
+  codex: "Codex",
+  claude: "Claude",
+};
+
 export const AppMainMenu: React.FC<{
   onCollabDialogOpen: () => any;
   isCollaborating: boolean;
   isCollabEnabled: boolean;
   theme: Theme | "system";
   refresh: () => void;
+  onNewProject: () => void;
+  onImportProject: () => void;
+  aiProvider: LocalAIProvider;
+  onAIProviderChange: (provider: LocalAIProvider) => void;
 }> = React.memo((props) => {
   return (
     <MainMenu>
-      <MainMenu.DefaultItems.LoadScene />
+      <MainMenu.Item icon={PlusIcon} onSelect={props.onNewProject}>
+        New project
+      </MainMenu.Item>
+      <MainMenu.Item icon={LoadIcon} onSelect={props.onImportProject}>
+        Open file as project
+      </MainMenu.Item>
       <MainMenu.DefaultItems.SaveToActiveFile />
       <MainMenu.DefaultItems.Export />
       <MainMenu.DefaultItems.SaveAsImage />
@@ -38,6 +58,19 @@ export const AppMainMenu: React.FC<{
       <MainMenu.DefaultItems.SearchMenu />
       <MainMenu.DefaultItems.Help />
       <MainMenu.DefaultItems.ClearCanvas />
+      <MainMenu.Separator />
+      {(Object.keys(AI_PROVIDER_LABELS) as LocalAIProvider[]).map(
+        (provider) => (
+          <MainMenu.Item
+            icon={props.aiProvider === provider ? tablerCheckIcon : undefined}
+            key={provider}
+            onSelect={() => props.onAIProviderChange(provider)}
+            selected={props.aiProvider === provider}
+          >
+            AI provider: {AI_PROVIDER_LABELS[provider]}
+          </MainMenu.Item>
+        ),
+      )}
       <MainMenu.Separator />
       <MainMenu.ItemLink
         icon={ExcalLogo}

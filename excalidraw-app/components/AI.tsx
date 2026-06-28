@@ -4,19 +4,23 @@ import {
   getTextFromElements,
   MIME_TYPES,
   TTDDialog,
-  TTDStreamFetch,
 } from "@excalidraw/excalidraw";
 import { getDataURL } from "@excalidraw/excalidraw/data/blob";
 import { safelyParseJSON } from "@excalidraw/common";
 
 import type { ExcalidrawImperativeAPI } from "@excalidraw/excalidraw/types";
 
+import { localAITextToDiagramFetch } from "../data/AIClient";
 import { TTDIndexedDBAdapter } from "../data/TTDStorage";
+
+import type { LocalAIProvider } from "../data/AIClient";
 
 export const AIComponents = ({
   excalidrawAPI,
+  provider,
 }: {
   excalidrawAPI: ExcalidrawImperativeAPI;
+  provider: LocalAIProvider;
 }) => {
   return (
     <>
@@ -103,16 +107,15 @@ export const AIComponents = ({
 
       <TTDDialog
         onTextSubmit={async (props) => {
-          const { onChunk, onStreamCreated, signal, messages } = props;
+          const { onChunk, onStreamCreated, signal, messages, attachments } =
+            props;
 
-          const result = await TTDStreamFetch({
-            url: `${
-              import.meta.env.VITE_APP_AI_BACKEND
-            }/v1/ai/text-to-diagram/chat-streaming`,
+          const result = await localAITextToDiagramFetch({
             messages,
+            attachments,
+            provider,
             onChunk,
             onStreamCreated,
-            extractRateLimits: true,
             signal,
           });
 

@@ -44,6 +44,8 @@ import { SAVE_TO_LOCAL_STORAGE_TIMEOUT, STORAGE_KEYS } from "../app_constants";
 import { FileManager } from "./FileManager";
 import { FileStatusStore } from "./fileStatusStore";
 import { Locker } from "./Locker";
+import { ProjectFileSync } from "./ProjectFileSync";
+import { ProjectStorage } from "./ProjectStorage";
 import { updateBrowserStateVersion } from "./tabSync";
 
 const filesStore = createStore("files-db", "files-store");
@@ -52,6 +54,12 @@ export const localStorageQuotaExceededAtom = atom(false);
 
 class LocalFileManager extends FileManager {
   clearObsoleteFiles = async (opts: { currentFileIds: FileId[] }) => {
+    const projectFileIds = await ProjectStorage.getAllReferencedFileIds();
+    const protectedFileIds = new Set([
+      ...opts.currentFileIds,
+      ...projectFileIds,
+    ]);
+
     await entries(filesStore).then((entries) => {
       for (const [id, imageData] of entries as [FileId, BinaryFileData][]) {
         // if image is unused (not on canvas) & is older than 1 day, delete it
@@ -61,7 +69,7 @@ class LocalFileManager extends FileManager {
         if (
           (!imageData.lastRetrieved ||
             Date.now() - imageData.lastRetrieved > 24 * 3600 * 1000) &&
-          !opts.currentFileIds.includes(id as FileId)
+          !protectedFileIds.has(id as FileId)
         ) {
           del(id, filesStore);
         }
@@ -123,6 +131,8 @@ export class LocalData {
       onFilesSaved: () => void,
     ) => {
       saveDataStateToLocalStorage(elements, appState);
+      const project = await ProjectStorage.saveActiveProject(elements, appState);
+      await ProjectFileSync.saveProject(project, files);
 
       await this.fileStorage.saveFiles({
         elements,
@@ -148,6 +158,20 @@ export class LocalData {
 
   static flushSave = () => {
     this._save.flush();
+  };
+
+  static saveImmediate = async (
+    elements: readonly ExcalidrawElement[],
+    appState: AppState,
+    files: BinaryFiles,
+    onFilesSaved: () => void,
+  ) => {
+    if (!this.isSavePaused()) {
+      const project = await ProjectStorage.saveActiveProject(elements, appState);
+      await ProjectFileSync.saveProject(project, files);
+      await this.fileStorage.saveFiles({ elements, files });
+      onFilesSaved();
+    }
   };
 
   private static locker = new Locker<SavingLockTypes>();

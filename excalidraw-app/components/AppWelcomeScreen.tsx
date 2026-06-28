@@ -1,4 +1,8 @@
-import { loginIcon } from "@excalidraw/excalidraw/components/icons";
+import {
+  LoadIcon,
+  PlusIcon,
+  loginIcon,
+} from "@excalidraw/excalidraw/components/icons";
 import { POINTER_EVENTS } from "@excalidraw/common";
 import { useI18n } from "@excalidraw/excalidraw/i18n";
 import { WelcomeScreen } from "@excalidraw/excalidraw/index";
@@ -9,6 +13,8 @@ import { isExcalidrawPlusSignedUser } from "../app_constants";
 export const AppWelcomeScreen: React.FC<{
   onCollabDialogOpen: () => any;
   isCollabEnabled: boolean;
+  onNewProject: () => void;
+  onImportProject: () => void;
 }> = React.memo((props) => {
   const { t } = useI18n();
   let headingContent;
@@ -57,7 +63,20 @@ export const AppWelcomeScreen: React.FC<{
           {headingContent}
         </WelcomeScreen.Center.Heading>
         <WelcomeScreen.Center.Menu>
-          <WelcomeScreen.Center.MenuItemLoadScene />
+          <WelcomeScreen.Center.MenuItem
+            icon={PlusIcon}
+            shortcut={null}
+            onSelect={props.onNewProject}
+          >
+            New project
+          </WelcomeScreen.Center.MenuItem>
+          <WelcomeScreen.Center.MenuItem
+            icon={LoadIcon}
+            shortcut="Ctrl+O"
+            onSelect={props.onImportProject}
+          >
+            Open file as project
+          </WelcomeScreen.Center.MenuItem>
           <WelcomeScreen.Center.MenuItemHelp />
           {props.isCollabEnabled && (
             <WelcomeScreen.Center.MenuItemLiveCollaborationTrigger

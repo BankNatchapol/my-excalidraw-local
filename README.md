@@ -80,6 +80,110 @@ The app hosted at [excalidraw.com](https://excalidraw.com) is a minimal showcase
 
 We'll be adding these features as drop-in plugins for the npm package in the future.
 
+## Run this app locally
+
+This fork includes a local project-tab workflow for managing multiple drawings in the browser.
+
+Prerequisites:
+
+- Node.js 18 or newer.
+- Yarn Classic 1.22.22. If `yarn` is not available, enable it with Corepack:
+
+```bash
+corepack enable
+corepack prepare yarn@1.22.22 --activate
+```
+
+Install dependencies and start the app:
+
+```bash
+yarn
+yarn start
+```
+
+Vite will print a local URL, usually:
+
+```text
+http://localhost:3000
+```
+
+If that port is busy, Vite may choose another port. Open the URL printed in your terminal.
+
+Useful development commands:
+
+```bash
+yarn test:typecheck
+yarn test:code
+yarn test:app excalidraw-app/tests/ProjectStorage.test.ts --watch=false
+yarn build:app
+```
+
+### Use local AI diagram generation
+
+This fork can use Codex CLI or Claude Code CLI through a local bridge. It does not store API keys in the browser or repo.
+
+First, sign in to the CLI you want to use:
+
+```bash
+codex
+claude
+```
+
+Then run the bridge and app in separate terminals:
+
+```bash
+yarn start:ai
+yarn start
+```
+
+The bridge listens on:
+
+```text
+http://127.0.0.1:8787
+```
+
+Open **Text to diagram** in Excalidraw and prompt normally. In the main menu, choose **AI provider: Auto**, **Codex**, or **Claude**.
+
+Optional provider settings:
+
+```bash
+AI_BRIDGE_PROVIDER=codex yarn start:ai
+AI_BRIDGE_PROVIDER=claude yarn start:ai
+AI_BRIDGE_PORT=8788 yarn start:ai
+```
+
+Optional MCP setup:
+
+```bash
+codex mcp add excalidraw-ai -- node ai-bridge/mcp-server.mjs
+claude mcp add excalidraw-ai -- node ai-bridge/mcp-server.mjs
+```
+
+You can also run the app with Docker:
+
+```bash
+docker compose up --build
+```
+
+Then open:
+
+```text
+http://localhost:3000
+```
+
+## Use project tabs
+
+Projects are stored locally in your browser using IndexedDB. They are not uploaded to a server.
+
+- Use the `+` button in the top project bar to create a new project.
+- Click a project tab to switch projects. The current project is auto-saved before switching.
+- Click `x` on a tab to close it. Closing only hides it from the open tab strip; it does not delete the project.
+- Open the project menu at the right of the tab bar to rename, duplicate, delete, or reopen recent projects.
+- Use **Open file as project** from the project menu, welcome screen, or main menu to import an `.excalidraw` file into a new project tab.
+- Use the existing export/save options when you want to save a project to disk as an `.excalidraw` file.
+
+Project switching is disabled while live collaboration is active, so stop the collaboration session before switching local projects.
+
 ## Quick start
 
 **Note:** following instructions are for installing the Excalidraw [npm package](https://www.npmjs.com/package/@excalidraw/excalidraw) when integrating Excalidraw into your own app. To run the repository locally for development, please refer to our [Development Guide](https://docs.excalidraw.com/docs/introduction/development).

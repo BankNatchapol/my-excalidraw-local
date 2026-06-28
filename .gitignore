@@ -1,8 +1,16 @@
 .DS_Store
+.env.development
+.env.production
 .env.development.local
 .env.local
 .env.production.local
 .env.test.local
+
+# Personal drawing data
+/Data/
+
+# Compiled desktop app
+release/
 .envrc
 .eslintcache
 .history

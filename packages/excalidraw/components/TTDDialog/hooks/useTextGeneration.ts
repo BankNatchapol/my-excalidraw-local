@@ -66,6 +66,7 @@ export const useTextGeneration = ({
   const onGenerate: TTTDDialog.OnGenerate = async ({
     prompt,
     isRepairFlow = false,
+    attachments = [],
   }) => {
     if (!validatePrompt(prompt)) {
       return;
@@ -108,6 +109,7 @@ export const useTextGeneration = ({
       const { generatedResponse, error, rateLimit, rateLimitRemaining } =
         await onTextSubmit({
           messages,
+          attachments: isRepairFlow ? [] : attachments,
           onStreamCreated: () => {
             if (isRepairFlow) {
               setChatHistory((prev) =>

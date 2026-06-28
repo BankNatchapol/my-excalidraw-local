@@ -42,9 +42,13 @@ export const STORAGE_KEYS = {
   LOCAL_STORAGE_COLLAB: "excalidraw-collab",
   LOCAL_STORAGE_THEME: "excalidraw-theme",
   LOCAL_STORAGE_DEBUG: "excalidraw-debug",
+  LOCAL_STORAGE_ACTIVE_PROJECT: "excalidraw-active-project",
+  LOCAL_STORAGE_PROJECTS_MIGRATED: "excalidraw-projects-migrated",
   VERSION_DATA_STATE: "version-dataState",
   VERSION_FILES: "version-files",
 
+  IDB_PROJECTS: "excalidraw-projects",
+  IDB_PROJECT_SYNC: "excalidraw-project-sync",
   IDB_LIBRARY: "excalidraw-library",
   IDB_TTD_CHATS: "excalidraw-ttd-chats",
 

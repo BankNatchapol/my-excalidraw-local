@@ -33,7 +33,13 @@ import {
   isDevEnv,
 } from "@excalidraw/common";
 import polyfill from "@excalidraw/excalidraw/polyfill";
-import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  type ChangeEvent,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
 import { loadFromBlob } from "@excalidraw/excalidraw/data/blob";
 import { t } from "@excalidraw/excalidraw/i18n";
 
@@ -101,6 +107,7 @@ import Collab, {
 import { AppFooter } from "./components/AppFooter";
 import { AppMainMenu } from "./components/AppMainMenu";
 import { AppWelcomeScreen } from "./components/AppWelcomeScreen";
+import { ProjectTabs } from "./components/ProjectTabs";
 import {
   ExportToExcalidrawPlus,
   exportToExcalidrawPlus,
@@ -128,6 +135,9 @@ import {
   LocalData,
   localStorageQuotaExceededAtom,
 } from "./data/LocalData";
+import { getStoredAIProvider, setStoredAIProvider } from "./data/AIClient";
+import { ProjectFileSync } from "./data/ProjectFileSync";
+import { ProjectStorage, type LocalProject } from "./data/ProjectStorage";
 import { isBrowserStorageStateNewer } from "./data/tabSync";
 import { ShareDialog, shareDialogStateAtom } from "./share/ShareDialog";
 import CollabError, { collabErrorIndicatorAtom } from "./collab/CollabError";
@@ -148,6 +158,7 @@ import { ExcalidrawPlusPromoBanner } from "./components/ExcalidrawPlusPromoBanne
 import { AppSidebar } from "./components/AppSidebar";
 
 import type { CollabAPI } from "./collab/Collab";
+import type { LocalAIProvider } from "./data/AIClient";
 
 polyfill();
 
@@ -229,6 +240,7 @@ const initializeScene = async (opts: {
   const externalUrlMatch = window.location.hash.match(/^#url=(.*)$/);
 
   const localDataState = importFromLocalStorage();
+  const projectDataState = await ProjectStorage.getInitialDataState();
 
   let scene: Omit<
     RestoredDataState,
@@ -238,11 +250,11 @@ const initializeScene = async (opts: {
   > & {
     scrollToContent?: boolean;
   } = {
-    elements: restoreElements(localDataState?.elements, null, {
+    elements: restoreElements(projectDataState?.elements, null, {
       repairBindings: true,
       deleteInvisibleElements: true,
     }),
-    appState: restoreAppState(localDataState?.appState, null),
+    appState: restoreAppState(projectDataState?.appState, null),
   };
 
   let roomLinkData = getCollaborationLinkData(window.location.href);
@@ -268,13 +280,13 @@ const initializeScene = async (opts: {
               repairBindings: true,
               deleteInvisibleElements: true,
             }),
-            localDataState?.elements,
+            projectDataState?.elements,
           ),
           appState: restoreAppState(
             imported.appState,
             // local appState when importing from backend to ensure we restore
             // localStorage user settings which we do not persist on server.
-            localDataState?.appState,
+            projectDataState?.appState || localDataState?.appState,
           ),
         };
       }
@@ -339,7 +351,10 @@ const initializeScene = async (opts: {
           ...restoreAppState(
             {
               ...scene?.appState,
-              theme: localDataState?.appState?.theme || scene?.appState?.theme,
+              theme:
+                projectDataState?.appState?.theme ||
+                localDataState?.appState?.theme ||
+                scene?.appState?.theme,
             },
             excalidrawAPI.getAppState(),
           ),
@@ -374,6 +389,13 @@ const ExcalidrawWrapper = () => {
   const excalidrawAPI = useExcalidrawAPI();
 
   const [errorMessage, setErrorMessage] = useState("");
+  const [projects, setProjects] = useState<LocalProject[]>([]);
+  const [activeProjectId, setActiveProjectId] = useState<string | null>(null);
+  const [aiProvider, setAIProvider] = useState<LocalAIProvider>(() =>
+    getStoredAIProvider(),
+  );
+  const [isProjectSyncEnabled, setIsProjectSyncEnabled] = useState(false);
+  const importProjectInputRef = useRef<HTMLInputElement>(null);
   const isCollabDisabled = isRunningInIframe();
 
   const { editorTheme, appTheme, setAppTheme } = useHandleAppTheme();
@@ -381,6 +403,17 @@ const ExcalidrawWrapper = () => {
   const [langCode, setLangCode] = useAppLangCode();
 
   const editorInterface = useEditorInterface();
+
+  const handleAIProviderChange = useCallback((provider: LocalAIProvider) => {
+    setStoredAIProvider(provider);
+    setAIProvider(provider);
+  }, []);
+
+  useEffect(() => {
+    ProjectFileSync.hasSyncDirectory()
+      .then(setIsProjectSyncEnabled)
+      .catch(() => setIsProjectSyncEnabled(false));
+  }, []);
 
   // initial state
   // ---------------------------------------------------------------------------
@@ -418,6 +451,12 @@ const ExcalidrawWrapper = () => {
   });
 
   const [, forceRefresh] = useState(false);
+
+  const refreshProjects = useCallback(async () => {
+    const nextProjects = await ProjectStorage.listProjects();
+    setProjects(nextProjects);
+    setActiveProjectId(ProjectStorage.getActiveProjectId());
+  }, []);
 
   useEffect(() => {
     if (isDevEnv()) {
@@ -519,6 +558,283 @@ const ExcalidrawWrapper = () => {
     [collabAPI, excalidrawAPI],
   );
 
+  const loadProjectImages = useCallback(
+    async (project: LocalProject) => {
+      if (!excalidrawAPI || !project.fileIds.length) {
+        return;
+      }
+      const { loadedFiles, erroredFiles } =
+        await LocalData.fileStorage.getFiles(project.fileIds);
+      if (loadedFiles.length) {
+        excalidrawAPI.addFiles(loadedFiles);
+      }
+      updateStaleImageStatuses({
+        excalidrawAPI,
+        erroredFiles,
+        elements: excalidrawAPI.getSceneElementsIncludingDeleted(),
+      });
+    },
+    [excalidrawAPI],
+  );
+
+  const saveCurrentProjectNow = useCallback(async () => {
+    if (!excalidrawAPI || collabAPI?.isCollaborating()) {
+      return;
+    }
+    await LocalData.saveImmediate(
+      excalidrawAPI.getSceneElementsIncludingDeleted(),
+      excalidrawAPI.getAppState(),
+      excalidrawAPI.getFiles(),
+      () => {},
+    );
+  }, [collabAPI, excalidrawAPI]);
+
+  const openProjectInCanvas = useCallback(
+    async (
+      projectId: string,
+      opts?: { scrollToContent?: boolean; skipSave?: boolean },
+    ) => {
+      if (!excalidrawAPI || collabAPI?.isCollaborating()) {
+        return;
+      }
+      if (!opts?.skipSave) {
+        await saveCurrentProjectNow();
+      }
+      const project = await ProjectStorage.openProject(projectId);
+      if (!project) {
+        return;
+      }
+
+      excalidrawAPI.updateScene({
+        elements: restoreElements(project.elements, null, {
+          repairBindings: true,
+          deleteInvisibleElements: true,
+        }),
+        appState: {
+          ...restoreAppState(
+            project.appState,
+            excalidrawAPI.getAppState(),
+          ),
+          name: project.name,
+        },
+        captureUpdate: CaptureUpdateAction.IMMEDIATELY,
+      });
+      excalidrawAPI.history.clear();
+      await loadProjectImages(project);
+      await refreshProjects();
+
+      if (opts?.scrollToContent && project.elements.length) {
+        window.setTimeout(() => {
+          excalidrawAPI.scrollToContent(project.elements, { animate: false });
+        });
+      }
+    },
+    [
+      collabAPI,
+      excalidrawAPI,
+      loadProjectImages,
+      refreshProjects,
+      saveCurrentProjectNow,
+    ],
+  );
+
+  const createProject = useCallback(async () => {
+    if (!excalidrawAPI || collabAPI?.isCollaborating()) {
+      return;
+    }
+    await saveCurrentProjectNow();
+    const project = await ProjectStorage.createProject();
+    await openProjectInCanvas(project.id);
+  }, [collabAPI, excalidrawAPI, openProjectInCanvas, saveCurrentProjectNow]);
+
+  const closeProject = useCallback(
+    async (projectId: string) => {
+      if (!excalidrawAPI || collabAPI?.isCollaborating()) {
+        return;
+      }
+      await saveCurrentProjectNow();
+      const nextProject = await ProjectStorage.closeProject(projectId);
+      if (nextProject && nextProject.id !== projectId) {
+        await openProjectInCanvas(nextProject.id, { skipSave: true });
+      } else {
+        await refreshProjects();
+      }
+    },
+    [
+      collabAPI,
+      excalidrawAPI,
+      openProjectInCanvas,
+      refreshProjects,
+      saveCurrentProjectNow,
+    ],
+  );
+
+  const renameProject = useCallback(
+    async (projectId: string, name: string) => {
+      if (collabAPI?.isCollaborating()) {
+        return;
+      }
+      await saveCurrentProjectNow();
+      const renamedProject = await ProjectStorage.renameProject(
+        projectId,
+        name,
+      );
+      if (!renamedProject) {
+        throw new Error("Project not found");
+      }
+      if (excalidrawAPI) {
+        await ProjectFileSync.saveProject(
+          renamedProject,
+          excalidrawAPI.getFiles(),
+        );
+      }
+      const project =
+        (await ProjectStorage.getProject(renamedProject.id)) || renamedProject;
+      setProjects((currentProjects) =>
+        currentProjects.map((currentProject) =>
+          currentProject.id === project.id ? project : currentProject,
+        ),
+      );
+      setActiveProjectId(ProjectStorage.getActiveProjectId());
+      await refreshProjects();
+      if (excalidrawAPI && projectId === ProjectStorage.getActiveProjectId()) {
+        excalidrawAPI.updateScene({
+          appState: { name },
+          captureUpdate: CaptureUpdateAction.NEVER,
+        });
+      }
+    },
+    [collabAPI, excalidrawAPI, refreshProjects, saveCurrentProjectNow],
+  );
+
+  const duplicateProject = useCallback(
+    async (projectId: string) => {
+      if (collabAPI?.isCollaborating()) {
+        return;
+      }
+      await saveCurrentProjectNow();
+      const project = await ProjectStorage.duplicateProject(projectId);
+      if (project) {
+        await openProjectInCanvas(project.id);
+      }
+    },
+    [collabAPI, openProjectInCanvas, saveCurrentProjectNow],
+  );
+
+  const deleteProject = useCallback(
+    async (projectId: string) => {
+      if (collabAPI?.isCollaborating()) {
+        return;
+      }
+      const project = await ProjectStorage.getProject(projectId);
+      const nextProject = await ProjectStorage.deleteProject(projectId);
+      if (project) {
+        await ProjectFileSync.deleteProjectFile(project);
+      }
+      if (nextProject) {
+        await openProjectInCanvas(nextProject.id, { skipSave: true });
+      } else {
+        await refreshProjects();
+      }
+    },
+    [collabAPI, openProjectInCanvas, refreshProjects],
+  );
+
+  const chooseProjectSyncFolder = useCallback(async () => {
+    if (!excalidrawAPI || collabAPI?.isCollaborating()) {
+      return;
+    }
+    try {
+      await saveCurrentProjectNow();
+      await ProjectFileSync.chooseDirectory();
+      setIsProjectSyncEnabled(true);
+
+      const currentFiles = excalidrawAPI.getFiles();
+      const allProjects = await ProjectStorage.listProjects();
+      for (const project of allProjects) {
+        const { loadedFiles } = await LocalData.fileStorage.getFiles(
+          project.fileIds,
+        );
+        const files = { ...currentFiles };
+        for (const file of loadedFiles) {
+          files[file.id] = file;
+        }
+        await ProjectFileSync.saveProject(project, files);
+      }
+      await refreshProjects();
+    } catch (error: any) {
+      if (error?.name !== "AbortError") {
+        console.error(error);
+        window.alert(error?.message || "Could not set project sync folder.");
+      }
+    }
+  }, [
+    collabAPI,
+    excalidrawAPI,
+    refreshProjects,
+    saveCurrentProjectNow,
+  ]);
+
+  const importProjectFromFile = useCallback(() => {
+    if (collabAPI?.isCollaborating()) {
+      return;
+    }
+    importProjectInputRef.current?.click();
+  }, [collabAPI]);
+
+  const onImportProjectFileChange = useCallback(
+    async (event: ChangeEvent<HTMLInputElement>) => {
+      const file = event.target.files?.[0];
+      event.target.value = "";
+      if (!file || !excalidrawAPI || collabAPI?.isCollaborating()) {
+        return;
+      }
+
+      try {
+        await saveCurrentProjectNow();
+        const scene = await loadFromBlob(
+          file,
+          excalidrawAPI.getAppState(),
+          excalidrawAPI.getSceneElementsIncludingDeleted(),
+        );
+        if (scene.files) {
+          excalidrawAPI.addFiles(Object.values(scene.files));
+          await LocalData.fileStorage.saveFiles({
+            elements: scene.elements || [],
+            files: scene.files,
+          });
+        }
+        const project = await ProjectStorage.importProjectFromScene(
+          scene,
+          file.name,
+        );
+        await openProjectInCanvas(project.id, {
+          scrollToContent: true,
+          skipSave: true,
+        });
+      } catch (error: any) {
+        setErrorMessage(error.message);
+      }
+    },
+    [collabAPI, excalidrawAPI, openProjectInCanvas, saveCurrentProjectNow],
+  );
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (
+        (event.ctrlKey || event.metaKey) &&
+        event.key.toLowerCase() === "o" &&
+        !event.shiftKey &&
+        !event.altKey
+      ) {
+        event.preventDefault();
+        importProjectFromFile();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [importProjectFromFile]);
+
   useEffect(() => {
     if (!excalidrawAPI || (!isCollabDisabled && !collabAPI)) {
       return;
@@ -527,6 +843,7 @@ const ExcalidrawWrapper = () => {
     initializeScene({ collabAPI, excalidrawAPI }).then(async (data) => {
       loadImages(data, /* isInitialLoad */ true);
       initialStatePromiseRef.current.promise.resolve(data.scene);
+      await refreshProjects();
     });
 
     const onHashChange = async (event: HashChangeEvent) => {
@@ -556,7 +873,7 @@ const ExcalidrawWrapper = () => {
       }
     };
 
-    const syncData = debounce(() => {
+    const syncData = debounce(async () => {
       if (isTestEnv()) {
         return;
       }
@@ -566,7 +883,7 @@ const ExcalidrawWrapper = () => {
       ) {
         // don't sync if local state is newer or identical to browser state
         if (isBrowserStorageStateNewer(STORAGE_KEYS.VERSION_DATA_STATE)) {
-          const localDataState = importFromLocalStorage();
+          const localDataState = await ProjectStorage.getInitialDataState();
           const username = importUsernameFromLocalStorage();
           setLangCode(getPreferredLanguage());
           excalidrawAPI.updateScene({
@@ -647,7 +964,14 @@ const ExcalidrawWrapper = () => {
         false,
       );
     };
-  }, [isCollabDisabled, collabAPI, excalidrawAPI, setLangCode, loadImages]);
+  }, [
+    isCollabDisabled,
+    collabAPI,
+    excalidrawAPI,
+    setLangCode,
+    loadImages,
+    refreshProjects,
+  ]);
 
   useEffect(() => {
     const unloadHandler = (event: BeforeUnloadEvent) => {
@@ -902,357 +1226,400 @@ const ExcalidrawWrapper = () => {
 
   return (
     <div
-      style={{ height: "100%" }}
       className={clsx("excalidraw-app", {
         "is-collaborating": isCollaborating,
       })}
     >
-      <Excalidraw
-        onChange={onChange}
-        onExport={onExport}
-        initialData={initialStatePromiseRef.current.promise}
-        isCollaborating={isCollaborating}
-        onPointerUpdate={collabAPI?.onPointerUpdate}
-        UIOptions={{
-          canvasActions: {
-            toggleTheme: true,
-            export: {
-              onExportToBackend,
-              renderCustomUI: excalidrawAPI
-                ? (elements, appState, files) => {
-                    return (
-                      <ExportToExcalidrawPlus
-                        elements={elements}
-                        appState={appState}
-                        files={files}
-                        name={excalidrawAPI.getName()}
-                        onError={(error) => {
-                          excalidrawAPI?.updateScene({
-                            appState: {
-                              errorMessage: error.message,
-                            },
-                          });
-                        }}
-                        onSuccess={() => {
-                          excalidrawAPI.updateScene({
-                            appState: { openDialog: null },
-                          });
-                        }}
-                      />
-                    );
-                  }
-                : undefined,
-            },
-          },
-        }}
-        langCode={langCode}
-        renderCustomStats={renderCustomStats}
-        detectScroll={false}
-        handleKeyboardGlobally={true}
-        autoFocus={true}
-        theme={editorTheme}
-        onThemeChange={setAppTheme}
-        renderTopRightUI={(isMobile) => {
-          if (isMobile || !collabAPI || isCollabDisabled) {
-            return null;
-          }
-
-          return (
-            <div className="excalidraw-ui-top-right">
-              {excalidrawAPI?.getEditorInterface().formFactor === "desktop" && (
-                <ExcalidrawPlusPromoBanner
-                  isSignedIn={isExcalidrawPlusSignedUser}
-                />
-              )}
-
-              {collabError.message && <CollabError collabError={collabError} />}
-              <LiveCollaborationTrigger
-                isCollaborating={isCollaborating}
-                onSelect={() =>
-                  setShareDialogState({ isOpen: true, type: "share" })
-                }
-                editorInterface={editorInterface}
-              />
-            </div>
-          );
-        }}
-        onLinkOpen={(element, event) => {
-          if (element.link && isElementLink(element.link)) {
-            event.preventDefault();
-            excalidrawAPI?.scrollToContent(element.link, { animate: true });
-          }
-        }}
-      >
-        <AppMainMenu
-          onCollabDialogOpen={onCollabDialogOpen}
+      <ProjectTabs
+        projects={projects}
+        activeProjectId={activeProjectId}
+        isDisabled={isCollaborating}
+        onCreate={createProject}
+        onOpen={(projectId) => openProjectInCanvas(projectId)}
+        onClose={closeProject}
+        onRename={renameProject}
+        onDuplicate={duplicateProject}
+        onDelete={deleteProject}
+        onImport={importProjectFromFile}
+        onChooseSyncFolder={chooseProjectSyncFolder}
+        isSyncEnabled={isProjectSyncEnabled}
+      />
+      <input
+        ref={importProjectInputRef}
+        className="excalidraw-app__project-file-input"
+        type="file"
+        accept=".excalidraw,.json,image/png,image/svg+xml"
+        onChange={onImportProjectFileChange}
+      />
+      <div className="excalidraw-app__editor">
+        <Excalidraw
+          onChange={onChange}
+          onExport={onExport}
+          initialData={initialStatePromiseRef.current.promise}
           isCollaborating={isCollaborating}
-          isCollabEnabled={!isCollabDisabled}
-          theme={appTheme}
-          refresh={() => forceRefresh((prev) => !prev)}
-        />
-        <AppWelcomeScreen
-          onCollabDialogOpen={onCollabDialogOpen}
-          isCollabEnabled={!isCollabDisabled}
-        />
-        <OverwriteConfirmDialog>
-          <OverwriteConfirmDialog.Actions.ExportToImage />
-          <OverwriteConfirmDialog.Actions.SaveToDisk />
-          {excalidrawAPI && (
-            <OverwriteConfirmDialog.Action
-              title={t("overwriteConfirm.action.excalidrawPlus.title")}
-              actionLabel={t("overwriteConfirm.action.excalidrawPlus.button")}
-              onClick={() => {
-                exportToExcalidrawPlus(
-                  excalidrawAPI.getSceneElements(),
-                  excalidrawAPI.getAppState(),
-                  excalidrawAPI.getFiles(),
-                  excalidrawAPI.getName(),
-                );
-              }}
-            >
-              {t("overwriteConfirm.action.excalidrawPlus.description")}
-            </OverwriteConfirmDialog.Action>
-          )}
-        </OverwriteConfirmDialog>
-        <AppFooter onChange={() => excalidrawAPI?.refresh()} />
-        {excalidrawAPI && <AIComponents excalidrawAPI={excalidrawAPI} />}
+          name={
+            projects.find((p) => p.id === activeProjectId)?.name || undefined
+          }
+          onPointerUpdate={collabAPI?.onPointerUpdate}
+          UIOptions={{
+            canvasActions: {
+              loadScene: false,
+              toggleTheme: true,
+              export: {
+                onExportToBackend,
+                renderCustomUI: excalidrawAPI
+                  ? (elements, appState, files) => {
+                      return (
+                        <ExportToExcalidrawPlus
+                          elements={elements}
+                          appState={appState}
+                          files={files}
+                          name={excalidrawAPI.getName()}
+                          onError={(error) => {
+                            excalidrawAPI?.updateScene({
+                              appState: {
+                                errorMessage: error.message,
+                              },
+                            });
+                          }}
+                          onSuccess={() => {
+                            excalidrawAPI.updateScene({
+                              appState: { openDialog: null },
+                            });
+                          }}
+                        />
+                      );
+                    }
+                  : undefined,
+              },
+            },
+          }}
+          langCode={langCode}
+          renderCustomStats={renderCustomStats}
+          detectScroll={false}
+          handleKeyboardGlobally={true}
+          autoFocus={true}
+          theme={editorTheme}
+          onThemeChange={setAppTheme}
+          renderTopRightUI={(isMobile) => {
+            if (isMobile || !collabAPI || isCollabDisabled) {
+              return null;
+            }
 
-        <TTDDialogTrigger />
-        {isCollaborating && isOffline && (
-          <div className="alertalert--warning">
-            {t("alerts.collabOfflineWarning")}
-          </div>
-        )}
-        {localStorageQuotaExceeded && (
-          <div className="alert alert--danger">
-            {t("alerts.localStorageQuotaExceeded")}
-          </div>
-        )}
-        {latestShareableLink && (
-          <ShareableLinkDialog
-            link={latestShareableLink}
-            onCloseRequest={() => setLatestShareableLink(null)}
-            setErrorMessage={setErrorMessage}
-          />
-        )}
-        {excalidrawAPI && !isCollabDisabled && (
-          <Collab excalidrawAPI={excalidrawAPI} />
-        )}
+            return (
+              <div className="excalidraw-ui-top-right">
+                {excalidrawAPI?.getEditorInterface().formFactor ===
+                  "desktop" && (
+                  <ExcalidrawPlusPromoBanner
+                    isSignedIn={isExcalidrawPlusSignedUser}
+                  />
+                )}
 
-        <ShareDialog
-          collabAPI={collabAPI}
-          onExportToBackend={async () => {
-            if (excalidrawAPI) {
-              try {
-                await onExportToBackend(
-                  excalidrawAPI.getSceneElements(),
-                  excalidrawAPI.getAppState(),
-                  excalidrawAPI.getFiles(),
-                );
-              } catch (error: any) {
-                setErrorMessage(error.message);
-              }
+                {collabError.message && (
+                  <CollabError collabError={collabError} />
+                )}
+                <LiveCollaborationTrigger
+                  isCollaborating={isCollaborating}
+                  onSelect={() =>
+                    setShareDialogState({ isOpen: true, type: "share" })
+                  }
+                  editorInterface={editorInterface}
+                />
+              </div>
+            );
+          }}
+          onLinkOpen={(element, event) => {
+            if (element.link && isElementLink(element.link)) {
+              event.preventDefault();
+              excalidrawAPI?.scrollToContent(element.link, { animate: true });
             }
           }}
-        />
-
-        <AppSidebar />
-
-        {errorMessage && (
-          <ErrorDialog onClose={() => setErrorMessage("")}>
-            {errorMessage}
-          </ErrorDialog>
-        )}
-
-        <CommandPalette
-          customCommandPaletteItems={[
-            {
-              label: t("labels.liveCollaboration"),
-              category: DEFAULT_CATEGORIES.app,
-              keywords: [
-                "team",
-                "multiplayer",
-                "share",
-                "public",
-                "session",
-                "invite",
-              ],
-              icon: usersIcon,
-              perform: () => {
-                setShareDialogState({
-                  isOpen: true,
-                  type: "collaborationOnly",
-                });
-              },
-            },
-            {
-              label: t("roomDialog.button_stopSession"),
-              category: DEFAULT_CATEGORIES.app,
-              predicate: () => !!collabAPI?.isCollaborating(),
-              keywords: [
-                "stop",
-                "session",
-                "end",
-                "leave",
-                "close",
-                "exit",
-                "collaboration",
-              ],
-              perform: () => {
-                if (collabAPI) {
-                  collabAPI.stopCollaboration();
-                  if (!collabAPI.isCollaborating()) {
-                    setShareDialogState({ isOpen: false });
-                  }
-                }
-              },
-            },
-            {
-              label: t("labels.share"),
-              category: DEFAULT_CATEGORIES.app,
-              predicate: true,
-              icon: share,
-              keywords: [
-                "link",
-                "shareable",
-                "readonly",
-                "export",
-                "publish",
-                "snapshot",
-                "url",
-                "collaborate",
-                "invite",
-              ],
-              perform: async () => {
-                setShareDialogState({ isOpen: true, type: "share" });
-              },
-            },
-            {
-              label: "GitHub",
-              icon: GithubIcon,
-              category: DEFAULT_CATEGORIES.links,
-              predicate: true,
-              keywords: [
-                "issues",
-                "bugs",
-                "requests",
-                "report",
-                "features",
-                "social",
-                "community",
-              ],
-              perform: () => {
-                window.open(
-                  "https://github.com/excalidraw/excalidraw",
-                  "_blank",
-                  "noopener noreferrer",
-                );
-              },
-            },
-            {
-              label: t("labels.followUs"),
-              icon: XBrandIcon,
-              category: DEFAULT_CATEGORIES.links,
-              predicate: true,
-              keywords: ["twitter", "contact", "social", "community"],
-              perform: () => {
-                window.open(
-                  "https://x.com/excalidraw",
-                  "_blank",
-                  "noopener noreferrer",
-                );
-              },
-            },
-            {
-              label: t("labels.discordChat"),
-              category: DEFAULT_CATEGORIES.links,
-              predicate: true,
-              icon: DiscordIcon,
-              keywords: [
-                "chat",
-                "talk",
-                "contact",
-                "bugs",
-                "requests",
-                "report",
-                "feedback",
-                "suggestions",
-                "social",
-                "community",
-              ],
-              perform: () => {
-                window.open(
-                  "https://discord.gg/UexuTaE",
-                  "_blank",
-                  "noopener noreferrer",
-                );
-              },
-            },
-            {
-              label: "YouTube",
-              icon: youtubeIcon,
-              category: DEFAULT_CATEGORIES.links,
-              predicate: true,
-              keywords: ["features", "tutorials", "howto", "help", "community"],
-              perform: () => {
-                window.open(
-                  "https://youtube.com/@excalidraw",
-                  "_blank",
-                  "noopener noreferrer",
-                );
-              },
-            },
-            ...(isExcalidrawPlusSignedUser
-              ? [
-                  {
-                    ...ExcalidrawPlusAppCommand,
-                    label: "Sign in / Go to Excalidraw+",
-                  },
-                ]
-              : [ExcalidrawPlusCommand, ExcalidrawPlusAppCommand]),
-
-            {
-              label: t("overwriteConfirm.action.excalidrawPlus.button"),
-              category: DEFAULT_CATEGORIES.export,
-              icon: exportToPlus,
-              predicate: true,
-              keywords: ["plus", "export", "save", "backup"],
-              perform: () => {
-                if (excalidrawAPI) {
+        >
+          <AppMainMenu
+            onCollabDialogOpen={onCollabDialogOpen}
+            isCollaborating={isCollaborating}
+            isCollabEnabled={!isCollabDisabled}
+            theme={appTheme}
+            refresh={() => forceRefresh((prev) => !prev)}
+            onNewProject={createProject}
+            onImportProject={importProjectFromFile}
+            aiProvider={aiProvider}
+            onAIProviderChange={handleAIProviderChange}
+          />
+          <AppWelcomeScreen
+            onCollabDialogOpen={onCollabDialogOpen}
+            isCollabEnabled={!isCollabDisabled}
+            onNewProject={createProject}
+            onImportProject={importProjectFromFile}
+          />
+          <OverwriteConfirmDialog>
+            <OverwriteConfirmDialog.Actions.ExportToImage />
+            <OverwriteConfirmDialog.Actions.SaveToDisk />
+            {excalidrawAPI && (
+              <OverwriteConfirmDialog.Action
+                title={t("overwriteConfirm.action.excalidrawPlus.title")}
+                actionLabel={t("overwriteConfirm.action.excalidrawPlus.button")}
+                onClick={() => {
                   exportToExcalidrawPlus(
                     excalidrawAPI.getSceneElements(),
                     excalidrawAPI.getAppState(),
                     excalidrawAPI.getFiles(),
                     excalidrawAPI.getName(),
                   );
+                }}
+              >
+                {t("overwriteConfirm.action.excalidrawPlus.description")}
+              </OverwriteConfirmDialog.Action>
+            )}
+          </OverwriteConfirmDialog>
+          <AppFooter onChange={() => excalidrawAPI?.refresh()} />
+          {excalidrawAPI && (
+            <AIComponents excalidrawAPI={excalidrawAPI} provider={aiProvider} />
+          )}
+
+          <TTDDialogTrigger />
+          {isCollaborating && isOffline && (
+            <div className="alertalert--warning">
+              {t("alerts.collabOfflineWarning")}
+            </div>
+          )}
+          {localStorageQuotaExceeded && (
+            <div className="alert alert--danger">
+              {t("alerts.localStorageQuotaExceeded")}
+            </div>
+          )}
+          {latestShareableLink && (
+            <ShareableLinkDialog
+              link={latestShareableLink}
+              onCloseRequest={() => setLatestShareableLink(null)}
+              setErrorMessage={setErrorMessage}
+            />
+          )}
+          {excalidrawAPI && !isCollabDisabled && (
+            <Collab excalidrawAPI={excalidrawAPI} />
+          )}
+
+          <ShareDialog
+            collabAPI={collabAPI}
+            onExportToBackend={async () => {
+              if (excalidrawAPI) {
+                try {
+                  await onExportToBackend(
+                    excalidrawAPI.getSceneElements(),
+                    excalidrawAPI.getAppState(),
+                    excalidrawAPI.getFiles(),
+                  );
+                } catch (error: any) {
+                  setErrorMessage(error.message);
                 }
-              },
-            },
-            {
-              label: t("labels.installPWA"),
-              category: DEFAULT_CATEGORIES.app,
-              predicate: () => !!pwaEvent,
-              perform: () => {
-                if (pwaEvent) {
-                  pwaEvent.prompt();
-                  pwaEvent.userChoice.then(() => {
-                    // event cannot be reused, but we'll hopefully
-                    // grab new one as the event should be fired again
-                    pwaEvent = null;
-                  });
-                }
-              },
-            },
-          ]}
-        />
-        {isVisualDebuggerEnabled() && excalidrawAPI && (
-          <DebugCanvas
-            appState={excalidrawAPI.getAppState()}
-            scale={window.devicePixelRatio}
-            ref={debugCanvasRef}
+              }
+            }}
           />
-        )}
-      </Excalidraw>
+
+          <AppSidebar />
+
+          {errorMessage && (
+            <ErrorDialog onClose={() => setErrorMessage("")}>
+              {errorMessage}
+            </ErrorDialog>
+          )}
+
+          <CommandPalette
+            customCommandPaletteItems={[
+              {
+                label: t("labels.liveCollaboration"),
+                category: DEFAULT_CATEGORIES.app,
+                keywords: [
+                  "team",
+                  "multiplayer",
+                  "share",
+                  "public",
+                  "session",
+                  "invite",
+                ],
+                icon: usersIcon,
+                perform: () => {
+                  setShareDialogState({
+                    isOpen: true,
+                    type: "collaborationOnly",
+                  });
+                },
+              },
+              {
+                label: t("roomDialog.button_stopSession"),
+                category: DEFAULT_CATEGORIES.app,
+                predicate: () => !!collabAPI?.isCollaborating(),
+                keywords: [
+                  "stop",
+                  "session",
+                  "end",
+                  "leave",
+                  "close",
+                  "exit",
+                  "collaboration",
+                ],
+                perform: () => {
+                  if (collabAPI) {
+                    collabAPI.stopCollaboration();
+                    if (!collabAPI.isCollaborating()) {
+                      setShareDialogState({ isOpen: false });
+                    }
+                  }
+                },
+              },
+              {
+                label: t("labels.share"),
+                category: DEFAULT_CATEGORIES.app,
+                predicate: true,
+                icon: share,
+                keywords: [
+                  "link",
+                  "shareable",
+                  "readonly",
+                  "export",
+                  "publish",
+                  "snapshot",
+                  "url",
+                  "collaborate",
+                  "invite",
+                ],
+                perform: async () => {
+                  setShareDialogState({ isOpen: true, type: "share" });
+                },
+              },
+              {
+                label: "GitHub",
+                icon: GithubIcon,
+                category: DEFAULT_CATEGORIES.links,
+                predicate: true,
+                keywords: [
+                  "issues",
+                  "bugs",
+                  "requests",
+                  "report",
+                  "features",
+                  "social",
+                  "community",
+                ],
+                perform: () => {
+                  window.open(
+                    "https://github.com/excalidraw/excalidraw",
+                    "_blank",
+                    "noopener noreferrer",
+                  );
+                },
+              },
+              {
+                label: t("labels.followUs"),
+                icon: XBrandIcon,
+                category: DEFAULT_CATEGORIES.links,
+                predicate: true,
+                keywords: ["twitter", "contact", "social", "community"],
+                perform: () => {
+                  window.open(
+                    "https://x.com/excalidraw",
+                    "_blank",
+                    "noopener noreferrer",
+                  );
+                },
+              },
+              {
+                label: t("labels.discordChat"),
+                category: DEFAULT_CATEGORIES.links,
+                predicate: true,
+                icon: DiscordIcon,
+                keywords: [
+                  "chat",
+                  "talk",
+                  "contact",
+                  "bugs",
+                  "requests",
+                  "report",
+                  "feedback",
+                  "suggestions",
+                  "social",
+                  "community",
+                ],
+                perform: () => {
+                  window.open(
+                    "https://discord.gg/UexuTaE",
+                    "_blank",
+                    "noopener noreferrer",
+                  );
+                },
+              },
+              {
+                label: "YouTube",
+                icon: youtubeIcon,
+                category: DEFAULT_CATEGORIES.links,
+                predicate: true,
+                keywords: [
+                  "features",
+                  "tutorials",
+                  "howto",
+                  "help",
+                  "community",
+                ],
+                perform: () => {
+                  window.open(
+                    "https://youtube.com/@excalidraw",
+                    "_blank",
+                    "noopener noreferrer",
+                  );
+                },
+              },
+              ...(isExcalidrawPlusSignedUser
+                ? [
+                    {
+                      ...ExcalidrawPlusAppCommand,
+                      label: "Sign in / Go to Excalidraw+",
+                    },
+                  ]
+                : [ExcalidrawPlusCommand, ExcalidrawPlusAppCommand]),
+
+              {
+                label: t("overwriteConfirm.action.excalidrawPlus.button"),
+                category: DEFAULT_CATEGORIES.export,
+                icon: exportToPlus,
+                predicate: true,
+                keywords: ["plus", "export", "save", "backup"],
+                perform: () => {
+                  if (excalidrawAPI) {
+                    exportToExcalidrawPlus(
+                      excalidrawAPI.getSceneElements(),
+                      excalidrawAPI.getAppState(),
+                      excalidrawAPI.getFiles(),
+                      excalidrawAPI.getName(),
+                    );
+                  }
+                },
+              },
+              {
+                label: t("labels.installPWA"),
+                category: DEFAULT_CATEGORIES.app,
+                predicate: () => !!pwaEvent,
+                perform: () => {
+                  if (pwaEvent) {
+                    pwaEvent.prompt();
+                    pwaEvent.userChoice.then(() => {
+                      // event cannot be reused, but we'll hopefully
+                      // grab new one as the event should be fired again
+                      pwaEvent = null;
+                    });
+                  }
+                },
+              },
+            ]}
+          />
+          {isVisualDebuggerEnabled() && excalidrawAPI && (
+            <DebugCanvas
+              appState={excalidrawAPI.getAppState()}
+              scale={window.devicePixelRatio}
+              ref={debugCanvasRef}
+            />
+          )}
+        </Excalidraw>
+      </div>
     </div>
   );
 };
